@@ -1,0 +1,115 @@
+# azure-pipelines.yml
+# Pipeline de Integración Continua (CI) y Entrega Continua (CD - Auto-Merge)
+
+trigger:
+  - dev # Se ejecuta en cada push a la rama 'dev'
+
+pool:
+  vmImage: 'ubuntu-latest' # Agente estándar de Linux
+
+variables:
+  # Versión de Node
+  nodeVersion: '18.x'
+  # Nombre de la subcarpeta de tu proyecto React Native
+  projectDir: 'pruebapipelineReact'
+  # Ramas para el merge
+  sourceBranch: 'dev'
+  targetBranch: 'main'
+
+# =======================================================
+# FASE 1: CI (Integración Continua) - Build, Lint y Test
+# =======================================================
+stages:
+- stage: CI_Build
+  displayName: '1. Integración Continua y Calidad'
+  jobs:
+  
+  - job: lint_code_quality
+    displayName: '1.1 Calidad de Código (Lint & Tests)'
+    steps:
+      - task: NodeTool@0
+        inputs:
+          versionSpec: $(nodeVersion)
+        displayName: 'Instalar Node.js $(nodeVersion)'
+
+      # IMPORTANTE: Nos movemos a la carpeta del proyecto antes de cada comando npm/npx
+      - script: |
+          cd $(projectDir)
+          npm install
+        displayName: 'Instalar dependencias'
+
+      - script: |
+          cd $(projectDir)
+          npm run lint
+        displayName: 'Ejecutar ESLint (Calidad de Código)'
+        
+      - script: |
+          cd $(projectDir)
+          npm run test -- --ci --coverage
+        displayName: 'Ejecutar Pruebas Unitarias'
+
+  - job: build_bundle
+    displayName: '1.2 Construir Bundle de React Native'
+    dependsOn: lint_code_quality # Solo se ejecuta si el linting fue exitoso
+    steps:
+      - task: NodeTool@0
+        inputs:
+          versionSpec: $(nodeVersion)
+        displayName: 'Instalar Node.js $(nodeVersion)'
+
+      - script: |
+          cd $(projectDir)
+          npm install
+        displayName: 'Instalar dependencias'
+
+      # Paso clave: Crea el bundle de JS (ejecutado dentro de $(projectDir))
+      - script: |
+          cd $(projectDir)
+          npx react-native bundle --platform android --dev false --entry-file index.js --bundle-output android/app/src/main/assets/index.android.bundle --assets-dest android/app/src/main/res/
+          npx react-native bundle --platform ios --dev false --entry-file index.js --bundle-output ios/main.jsbundle --assets-dest ios/
+        displayName: 'Crear Bundle de Producción'
+
+      # Publicar Artifacts (usando la ruta del proyecto como fuente)
+      - task: PublishBuildArtifacts@1
+        inputs:
+          PathtoPublish: '$(Build.SourcesDirectory)/$(projectDir)' # Publica el contenido de la subcarpeta
+          ArtifactName: 'AppSourceCode'
+          publishLocation: 'Container'
+        displayName: 'Publicar Código Fuente y Bundles'
+
+# =======================================================
+# FASE 2: CD (Entrega Continua) - Auto Merge a Main
+# =======================================================
+- stage: CD_Merge
+  displayName: '2. Auto-Merge a Main'
+  # Solo se ejecuta si la fase CI_Build fue exitosa
+  dependsOn: CI_Build
+  condition: succeeded() 
+  jobs:
+  
+  - job: AutoMerge
+    displayName: 'Fusionar Dev en Main'
+    steps:
+      # Checkout que mantiene las credenciales para el push
+      - checkout: self
+        persistCredentials: true 
+        displayName: 'Checkout con credenciales'
+
+      # Configurar identidad del usuario Git para el commit de merge
+      - script: |
+          git config user.email "azuredevops@pipeline.com"
+          git config user.name "Azure DevOps Pipeline"
+        displayName: 'Configurar usuario Git'
+
+      # Realizar Merge y Push a Main
+      - script: |
+          echo "Iniciando la fusión (merge) de $(sourceBranch) en $(targetBranch)..."
+          git fetch origin
+          # Checkout de la rama principal (main)
+          git checkout $(targetBranch)
+          # Merge de la rama dev. --ff-only asegura que no haya un commit de merge si no es necesario.
+          git merge --ff-only $(sourceBranch)
+          # Subir la rama main actualizada a GitHub
+          git push origin $(targetBranch)
+          echo "¡Fusión completada! $(sourceBranch) ha sido promovida a $(targetBranch)."
+        displayName: 'Merge y Push a Main en GitHub'
